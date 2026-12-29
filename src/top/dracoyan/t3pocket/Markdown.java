@@ -5,7 +5,10 @@ import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.style.*;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -34,6 +37,53 @@ final class Markdown {
         void tableRow(String[] cells, boolean header);
         void rule();
         void newline();
+    }
+
+    /** Per-message render cache so streaming only re-parses the actively changing message. */
+    static final class Cache<T> {
+        interface Renderer<T> {
+            T render(String text, boolean streaming);
+        }
+
+        private static final class Entry<T> {
+            final String text;
+            final boolean streaming;
+            final T rendered;
+            Entry(String text, boolean streaming, T rendered) {
+                this.text = text;
+                this.streaming = streaming;
+                this.rendered = rendered;
+            }
+        }
+
+        private String scope = "";
+        private final Map<String, Entry<T>> entries = new HashMap<>();
+
+        void setScope(String nextScope) {
+            if (!scope.equals(nextScope)) {
+                scope = nextScope;
+                entries.clear();
+            }
+        }
+
+        T getOrRender(String id, String text, boolean streaming, Renderer<T> renderer) {
+            Entry<T> cached = entries.get(id);
+            if (cached != null && cached.streaming == streaming && cached.text.equals(text)) {
+                return cached.rendered;
+            }
+            T rendered = renderer.render(text, streaming);
+            if (id != null && !id.isEmpty()) entries.put(id, new Entry<>(text, streaming, rendered));
+            return rendered;
+        }
+
+        void retain(Set<String> keep) {
+            entries.keySet().retainAll(keep);
+        }
+
+        void clear() {
+            scope = "";
+            entries.clear();
+        }
     }
 
     private Markdown() {}

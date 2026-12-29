@@ -19,6 +19,7 @@ final class Ui {
             ERROR = 0xffff9690, INK = 0xff112a24;
     static final int FILL = ViewGroup.LayoutParams.MATCH_PARENT, WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
     private final Context context;
+    private final Markdown.Cache<SpannableStringBuilder> messageCache = new Markdown.Cache<>();
 
     Ui(Context context) { this.context = context; }
 
@@ -145,7 +146,8 @@ final class Ui {
         }
     }
 
-    static CharSequence transcript(Inbox state) {
+    CharSequence transcript(Inbox state) {
+        messageCache.setScope(state.opened + ":" + I18n.isChinese());
         SpannableStringBuilder b = new SpannableStringBuilder();
         ArrayList<JSONObject> visible = new ArrayList<>();
         int remaining = 32000;
@@ -153,19 +155,29 @@ final class Ui {
         int i = visible.size();
         while (i > 0 && remaining > 0) remaining -= Math.min(10000, str(visible.get(--i), "text").length());
         if (i > 0 || state.trimmed) line(b, t("仅显示最近的部分消息\n\n", "Showing recent messages only\n\n"), SUB, false);
+        HashSet<String> activeIds = new HashSet<>();
         for (; i < visible.size(); ++i) {
-            JSONObject m = visible.get(i);
-            String role = str(m,"role"), text = str(m,"text");
-            boolean mine = "user".equals(role);
+            final JSONObject m = visible.get(i);
+            final String id = str(m, "id"), role = str(m, "role");
+            String text = str(m, "text");
+            final boolean mine = "user".equals(role);
+            final boolean streaming = m.optBoolean("streaming");
             if (text.isEmpty()) text = m.optJSONArray("attachments") != null && m.optJSONArray("attachments").length() > 0
                     ? t("〔附件〕", "[Attachment]") : "…";
             if (text.length() > 10000) text = t("〔内容过长，显示末尾〕\n", "[Message truncated, showing end]\n")
                     + text.substring(text.length() - 10000);
+            if (!id.isEmpty()) activeIds.add(id);
             if (b.length() > 0 && b.charAt(b.length() - 1) != '\n') b.append("\n\n");
-            String name = mine ? t("我", "You") : "assistant".equals(role) ? t("助手", "Assistant") : t("系统", "System");
-            line(b, name + (m.optBoolean("streaming") ? t("  ·  回复中", "  ·  Replying") : "") + "\n", mine ? SUB : TEAL, true);
-            Markdown.append(b, text);
+            SpannableStringBuilder block = messageCache.getOrRender(id, text, streaming, (body, isStreaming) -> {
+                SpannableStringBuilder part = new SpannableStringBuilder();
+                String name = mine ? t("我", "You") : "assistant".equals(role) ? t("助手", "Assistant") : t("系统", "System");
+                line(part, name + (isStreaming ? t("  ·  回复中", "  ·  Replying") : "") + "\n", mine ? SUB : TEAL, true);
+                Markdown.append(part, body);
+                return part;
+            });
+            b.append(block);
         }
+        messageCache.retain(activeIds);
         String err = str(state.thread(state.opened), "lastError");
         if (!err.isEmpty()) line(b, "\n\n" + err.substring(0, Math.min(300, err.length())), ERROR, false);
         if (!state.readError.isEmpty())

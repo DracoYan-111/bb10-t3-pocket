@@ -250,8 +250,7 @@ final class Session implements Connection.Listener {
 
     private void readFailed(String reason) {
         clearDetail(true);
-        inbox.ready = false;
-        inbox.readError = reason;
+        inbox.failRead(reason);
         screen.refresh();
     }
 

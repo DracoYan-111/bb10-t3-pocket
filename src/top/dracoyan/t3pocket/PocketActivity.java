@@ -37,6 +37,8 @@ public final class PocketActivity extends Activity implements Session.Screen {
     private int returnTop;
     private JSONObject newModel;
     private boolean pairing, composingNew, repaintQueued, initialScroll, sendingText;
+    private int renderedTranscriptVersion = -1;
+    private boolean renderedChinese;
     private int eaten = -1;
     private boolean confirming;
     private float trackX, trackY;
@@ -456,6 +458,7 @@ public final class PocketActivity extends Activity implements Session.Screen {
         ui.add(input, send, dp(42), dp(38), 0);
         ui.add(root, input, FILL, WRAP, 0);
         initialScroll = true;
+        renderedTranscriptVersion = -1;
         if (fresh) composer.requestFocus();
         else heading.requestFocus();
         render();
@@ -603,10 +606,11 @@ public final class PocketActivity extends Activity implements Session.Screen {
                     + t("\n项目根目录", "\nProject root"));
             return;
         }
-        boolean atEnd = initialScroll || scroll.getScrollY() + scroll.getHeight() >= messages.getHeight() - dp(30);
-        CharSequence content = Ui.transcript(inbox);
-        if (!TextUtils.equals(content, messages.getText())) {
-            messages.setText(content);
+        if (renderedTranscriptVersion != inbox.transcriptVersion || renderedChinese != I18n.isChinese()) {
+            boolean atEnd = initialScroll || scroll.getScrollY() + scroll.getHeight() >= messages.getHeight() - dp(30);
+            messages.setText(ui.transcript(inbox));
+            renderedTranscriptVersion = inbox.transcriptVersion;
+            renderedChinese = I18n.isChinese();
             if (atEnd) bottom();
         }
         if (inbox.ready) initialScroll = false;

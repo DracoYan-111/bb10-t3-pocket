@@ -15,6 +15,7 @@ final class Inbox {
     private static final int HISTORY = 60;
     String opened = "", readError = "";
     boolean trimmed, ready;
+    int transcriptVersion;
 
     void clear() {
         projects.clear();
@@ -29,6 +30,13 @@ final class Inbox {
         readError = "";
         trimmed = ready = false;
         messages.clear();
+        transcriptVersion++;
+    }
+
+    void failRead(String reason) {
+        ready = false;
+        readError = reason;
+        transcriptVersion++;
     }
 
     JSONObject project(String id) { return projects.get(id); }
@@ -209,6 +217,7 @@ final class Inbox {
     }
 
     void shell(JSONObject item) throws JSONException {
+        String prevError = opened.isEmpty() ? "" : str(threads.get(opened), "lastError");
         switch (str(item, "kind")) {
             case "snapshot":
                 JSONObject snapshot = item.getJSONObject("snapshot");
@@ -237,6 +246,9 @@ final class Inbox {
                 break;
             case "thread.removed": threads.remove(str(item, "threadId")); break;
         }
+        if (!opened.isEmpty() && !prevError.equals(str(threads.get(opened), "lastError"))) {
+            transcriptVersion++;
+        }
     }
 
     void addLaunched(JSONObject thread) { keep(threads, thread); }
@@ -249,6 +261,7 @@ final class Inbox {
             messages.remove(messages.keySet().iterator().next());
             trimmed = true;
         }
+        transcriptVersion++;
     }
 
     boolean projection(JSONObject projection, boolean partial) throws JSONException {
@@ -271,6 +284,7 @@ final class Inbox {
             update(ordered.get(i));
         readError = "";
         ready = true;
+        transcriptVersion++;
         return true;
     }
 

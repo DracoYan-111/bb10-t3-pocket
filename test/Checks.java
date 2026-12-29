@@ -197,11 +197,21 @@ public final class Checks {
         state.open("b");
         assert !state.projection(preview,true);
         assert !state.ready && state.timeline().isEmpty();
-        state.readError = "timeout";
+        int verBeforeFail = state.transcriptVersion;
+        state.failRead("timeout");
+        assert state.transcriptVersion == verBeforeFail + 1 && !state.ready && state.readError.equals("timeout");
         state.open("b");
         assert state.readError.isEmpty();
         assert state.projection(obj("thread",obj("id","b"),"messages",new JSONArray()),true);
         assert state.ready && state.timeline().isEmpty() && !state.trimmed;
+        int verAfterProj = state.transcriptVersion;
+        // Unrelated shell updates must not bump transcriptVersion; opened thread lastError changes must.
+        state.shell(obj("kind","thread.updated","thread",obj("id","other","projectId","p","lastError","boom")));
+        assert state.transcriptVersion == verAfterProj;
+        state.shell(obj("kind","thread.updated","thread",obj("id","b","projectId","p","lastError","rate limit")));
+        assert state.transcriptVersion == verAfterProj + 1;
+        state.shell(obj("kind","thread.updated","thread",obj("id","b","projectId","p","lastError","rate limit")));
+        assert state.transcriptVersion == verAfterProj + 1;
     }
 
     private static void checkI18n() throws Exception {
@@ -309,6 +319,34 @@ public final class Checks {
         assert events.toString().contains("〔图片: 架构〕") : events;
         assert events.toString().contains("[CODE:sh:echo hi]") : events;
         I18n.apply(I18n.AUTO);
+
+        // Incremental per-message render cache: unchanged messages are not re-parsed during streaming.
+        Markdown.Cache<String> cache = new Markdown.Cache<>();
+        int[] renders = {0};
+        Markdown.Cache.Renderer<String> render = (text, streaming) -> {
+            renders[0]++;
+            return (streaming ? "S:" : "F:") + text;
+        };
+        cache.setScope("t1:zh");
+        assert cache.getOrRender("m1", "hello", false, render).equals("F:hello");
+        assert cache.getOrRender("m2", "par", true, render).equals("S:par");
+        assert renders[0] == 2;
+        // Streaming update only re-renders m2, m1 is a cache hit.
+        assert cache.getOrRender("m1", "hello", false, render).equals("F:hello");
+        assert cache.getOrRender("m2", "part 2", true, render).equals("S:part 2");
+        assert renders[0] == 3;
+        // Streaming -> finalized re-renders m2 once, then hits cache.
+        assert cache.getOrRender("m2", "part 2", false, render).equals("F:part 2");
+        assert cache.getOrRender("m2", "part 2", false, render).equals("F:part 2");
+        assert renders[0] == 4;
+        // Scope change (language or thread switch) invalidates cache.
+        cache.setScope("t1:en");
+        assert cache.getOrRender("m1", "hello", false, render).equals("F:hello");
+        assert renders[0] == 5;
+        // Retain evicts messages outside the visible window.
+        cache.retain(new java.util.HashSet<>(java.util.Collections.singletonList("m2")));
+        assert cache.getOrRender("m1", "hello", false, render).equals("F:hello");
+        assert renders[0] == 6;
     }
 
     public static void main(String[] args) throws Exception {

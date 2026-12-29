@@ -1,6 +1,9 @@
 package top.dracoyan.t3pocket;
 
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.Typeface;
+import android.text.Layout;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.style.*;
@@ -88,9 +91,14 @@ final class Markdown {
 
     private Markdown() {}
 
-    static void append(SpannableStringBuilder target, String source) {
+    static int dpToPx(int dp, float density) {
+        float scale = density > 0f ? density : 1f;
+        return Math.max(1, Math.round(dp * scale));
+    }
+
+    static void append(SpannableStringBuilder target, String source, float density) {
         if (source == null || source.isEmpty()) return;
-        parse(source, new AndroidSink(target));
+        parse(source, new AndroidSink(target, density));
     }
 
     static void parse(String source, Sink out) {
@@ -430,10 +438,39 @@ final class Markdown {
         return -1;
     }
 
+    private static final class QuoteBarSpan implements LeadingMarginSpan {
+        private final int color, stripe, gap;
+
+        QuoteBarSpan(int color, int stripe, int gap) {
+            this.color = color;
+            this.stripe = stripe;
+            this.gap = gap;
+        }
+
+        @Override public int getLeadingMargin(boolean first) { return stripe + gap; }
+
+        @Override public void drawLeadingMargin(Canvas c, Paint p, int x, int dir, int top, int baseline,
+                int bottom, CharSequence text, int start, int end, boolean first, Layout layout) {
+            Paint.Style oldStyle = p.getStyle();
+            int oldColor = p.getColor();
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(color);
+            c.drawRect(x, top, x + dir * stripe, bottom, p);
+            p.setStyle(oldStyle);
+            p.setColor(oldColor);
+        }
+    }
+
     private static final class AndroidSink implements Sink {
         private final SpannableStringBuilder b;
+        private final float density;
 
-        AndroidSink(SpannableStringBuilder b) { this.b = b; }
+        AndroidSink(SpannableStringBuilder b, float density) {
+            this.b = b;
+            this.density = density > 0f ? density : 1f;
+        }
+
+        private int dp(int value) { return dpToPx(value, density); }
 
         @Override public void text(String s, int style) {
             if (s.isEmpty()) return;
@@ -482,7 +519,8 @@ final class Markdown {
             b.setSpan(new RelativeSizeSpan(0.86f), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             b.setSpan(new ForegroundColorSpan(CODE_FG), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             b.setSpan(new BackgroundColorSpan(CODE_BG), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            b.setSpan(new LeadingMarginSpan.Standard(14, 14), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            int pad = dp(10);
+            b.setSpan(new LeadingMarginSpan.Standard(pad, pad), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
 
         @Override public void quote(String content) {
@@ -493,7 +531,7 @@ final class Markdown {
                 parseInline(lines[i], MUTED, this);
             }
             int end = b.length();
-            b.setSpan(new QuoteSpan(TEAL), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            b.setSpan(new QuoteBarSpan(TEAL, dp(3), dp(8)), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
 
         @Override public void listItem(int indent, String marker, int markerStyle, String content) {
@@ -501,8 +539,9 @@ final class Markdown {
             text(marker, markerStyle);
             parseInline(content, PLAIN, this);
             int end = b.length();
-            int first = 8 + indent * 18;
-            b.setSpan(new LeadingMarginSpan.Standard(first, first + 18), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            int base = dp(6), step = dp(14);
+            int first = base + indent * step;
+            b.setSpan(new LeadingMarginSpan.Standard(first, first + step), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
 
         @Override public void tableRow(String[] cells, boolean header) {

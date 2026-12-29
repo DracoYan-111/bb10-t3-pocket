@@ -325,6 +325,13 @@ public final class Checks {
         assert events.toString().contains("[CODE:sh:echo hi]") : events;
         I18n.apply(I18n.AUTO);
 
+        // Density-scaled dp helper for Markdown indents & quote bar
+        assert Markdown.dpToPx(10, 1.0f) == 10;
+        assert Markdown.dpToPx(10, 2.0f) == 20;
+        assert Markdown.dpToPx(3, 2.0f) == 6;
+        assert Markdown.dpToPx(14, 1.5f) == 21;
+        assert Markdown.dpToPx(10, 0f) == 10;
+
         // Incremental per-message render cache: unchanged messages are not re-parsed during streaming.
         Markdown.Cache<String> cache = new Markdown.Cache<>();
         int[] renders = {0};

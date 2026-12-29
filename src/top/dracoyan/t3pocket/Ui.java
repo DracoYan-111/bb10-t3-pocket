@@ -168,11 +168,12 @@ final class Ui {
                     + text.substring(text.length() - 10000);
             if (!id.isEmpty()) activeIds.add(id);
             if (b.length() > 0 && b.charAt(b.length() - 1) != '\n') b.append("\n\n");
+            final float density = context.getResources().getDisplayMetrics().density;
             SpannableStringBuilder block = messageCache.getOrRender(id, text, streaming, (body, isStreaming) -> {
                 SpannableStringBuilder part = new SpannableStringBuilder();
                 String name = mine ? t("我", "You") : "assistant".equals(role) ? t("助手", "Assistant") : t("系统", "System");
                 line(part, name + (isStreaming ? t("  ·  回复中", "  ·  Replying") : "") + "\n", mine ? SUB : TEAL, true);
-                Markdown.append(part, body);
+                Markdown.append(part, body, density);
                 return part;
             });
             b.append(block);

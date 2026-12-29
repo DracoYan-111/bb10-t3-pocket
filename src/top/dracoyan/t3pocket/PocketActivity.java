@@ -466,9 +466,9 @@ public final class PocketActivity extends Activity implements Session.Screen {
 
     private void refreshConversation() {
         if (session.pending()) return;
-        if (session.online && !inbox.opened.isEmpty() && !inbox.readError.isEmpty()) {
-            initialScroll = true;
-            session.watch(inbox.opened);
+        if (session.online && !inbox.opened.isEmpty()) {
+            if (inbox.timeline().isEmpty()) initialScroll = true;
+            session.refreshThread();
             render();
         } else session.reconnect();
     }
@@ -590,10 +590,12 @@ public final class PocketActivity extends Activity implements Session.Screen {
             return;
         }
         JSONObject thread = inbox.thread(inbox.opened);
-        String badge = composingNew ? t("需审批", "Approval") : thread == null ? t("不可用", "Unavailable") : Inbox.state(thread);
+        String badge = composingNew ? t("需审批", "Approval")
+                : session.refreshingThread() ? t("刷新中…", "Refreshing...")
+                : thread == null ? t("不可用", "Unavailable") : Inbox.state(thread);
         if (!inbox.readError.isEmpty()) badge = t("同步失败", "Sync failed");
         status.setText(session.pending() ? t("提交中…", "Sending...") : session.online ? badge : session.status);
-        status.setTextColor(session.online && inbox.readError.isEmpty() && !Inbox.busy(thread) ? TEAL : AMBER);
+        status.setTextColor(session.online && inbox.readError.isEmpty() && !session.refreshingThread() && !Inbox.busy(thread) ? TEAL : AMBER);
         if (thread != null) heading.setText(str(thread, "title"));
         stop.setVisibility(!composingNew && !inbox.run().isEmpty() ? View.VISIBLE : View.GONE);
         boolean enabled = canSend();

@@ -200,6 +200,11 @@ public final class Checks {
         int verBeforeFail = state.transcriptVersion;
         state.failRead("timeout");
         assert state.transcriptVersion == verBeforeFail + 1 && !state.ready && state.readError.equals("timeout");
+        // In-place reload clears readError without wiping loaded messages; no-op if already clean.
+        state.prepareReload();
+        assert state.readError.isEmpty() && state.transcriptVersion == verBeforeFail + 2;
+        state.prepareReload();
+        assert state.transcriptVersion == verBeforeFail + 2;
         state.open("b");
         assert state.readError.isEmpty();
         assert state.projection(obj("thread",obj("id","b"),"messages",new JSONArray()),true);

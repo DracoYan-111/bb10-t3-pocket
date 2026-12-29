@@ -39,6 +39,13 @@ final class Inbox {
         transcriptVersion++;
     }
 
+    void prepareReload() {
+        if (!readError.isEmpty()) {
+            readError = "";
+            transcriptVersion++;
+        }
+    }
+
     JSONObject project(String id) { return projects.get(id); }
     JSONObject thread(String id) { return threads.get(id); }
 

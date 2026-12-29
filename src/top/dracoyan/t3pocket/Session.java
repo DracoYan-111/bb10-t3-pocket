@@ -42,6 +42,7 @@ final class Session implements Connection.Listener {
     boolean paired() { return !prefs.getString("token", "").isEmpty(); }
     boolean pending() { return !command.isEmpty(); }
     boolean connecting() { return connection != null && !online; }
+    boolean refreshingThread() { return boundedCall != null; }
 
     void foreground(boolean enabled) {
         foreground = enabled;
@@ -182,6 +183,22 @@ final class Session implements Connection.Listener {
     void watch(String id) {
         clearDetail(true);
         inbox.open(id);
+        startWatch(id);
+    }
+
+    void refreshThread() {
+        if (pending() || refreshingThread()) return;
+        if (!online || inbox.opened.isEmpty()) {
+            reconnect();
+            return;
+        }
+        clearDetail(true);
+        inbox.prepareReload();
+        startWatch(inbox.opened);
+        screen.refresh();
+    }
+
+    private void startWatch(String id) {
         if (!online || id.isEmpty()) return;
         // Prefer gzipped HTTP bounded snapshot + incremental WebSocket resume so
         // large threads over the public relay avoid megabytes of uncompressed WS frames.

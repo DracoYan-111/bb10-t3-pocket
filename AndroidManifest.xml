@@ -1,0 +1,18 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="top.dracoyan.t3pocket" android:versionCode="9" android:versionName="0.1.0">
+    <uses-sdk android:minSdkVersion="18" android:targetSdkVersion="18" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <supports-screens android:anyDensity="true" android:smallScreens="true" android:normalScreens="true" android:largeScreens="true" />
+    <application android:allowBackup="false" android:label="T3 Pocket" android:icon="@drawable/terminal"
+        android:theme="@android:style/Theme.Holo.NoActionBar">
+        <activity android:name=".PocketActivity" android:exported="true"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|navigation"
+            android:windowSoftInputMode="stateAlwaysHidden|adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

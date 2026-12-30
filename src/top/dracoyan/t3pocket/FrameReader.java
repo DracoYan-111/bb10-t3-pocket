@@ -11,22 +11,25 @@ final class FrameReader {
     private FrameReader() {}
 
     static Object parse(String raw) throws IOException, JSONException {
-        if (raw.length() < 32768 || !raw.contains("\"projection\""))
-            return new JSONTokener(raw).nextValue();
-        JsonReader in = new JsonReader(new StringReader(raw));
-        try {
-            return read(in, "", 0);
-        } finally {
-            in.close();
-        }
+        // Small events and shell snapshots need the same nesting guard as projections.
+        boolean compact = raw.length() >= 32768 && raw.contains("\"projection\"");
+        return parseDocument(new StringReader(raw), compact);
     }
 
     static JSONObject parseBounded(Reader source, int maxChars) throws IOException, JSONException {
-        JsonReader in = new JsonReader(new LimitedReader(source, maxChars));
+        return parseObject(new LimitedReader(source, maxChars), true);
+    }
+
+    static JSONObject parseObject(Reader source, boolean compact) throws IOException, JSONException {
+        Object value = parseDocument(source, compact);
+        if (!(value instanceof JSONObject)) throw new JSONException("expected object");
+        return (JSONObject) value;
+    }
+
+    private static Object parseDocument(Reader source, boolean compact) throws IOException, JSONException {
+        JsonReader in = new JsonReader(source);
         try {
-            Object value = read(in, "", 0);
-            if (!(value instanceof JSONObject)) throw new JSONException("bounded snapshot");
-            return (JSONObject) value;
+            return read(in, "", 0, compact);
         } finally {
             in.close();
         }
@@ -52,7 +55,7 @@ final class FrameReader {
         @Override public void close() throws IOException { delegate.close(); }
     }
 
-    private static Object read(JsonReader in, String field, int depth) throws IOException, JSONException {
+    private static Object read(JsonReader in, String field, int depth, boolean compact) throws IOException, JSONException {
         if (depth > 80) throw new JSONException("frame nesting");
         switch (in.peek()) {
             case BEGIN_OBJECT:
@@ -60,16 +63,16 @@ final class FrameReader {
                 JSONObject obj = new JSONObject();
                 while (in.hasNext()) {
                     String key = in.nextName();
-                    if ("projection".equals(field) && !"thread".equals(key) && !"messages".equals(key))
+                    if (compact && "projection".equals(field) && !"thread".equals(key) && !"messages".equals(key))
                         in.skipValue();
-                    else obj.put(key, read(in, key, depth + 1));
+                    else obj.put(key, read(in, key, depth + 1, compact));
                 }
                 in.endObject();
                 return obj;
             case BEGIN_ARRAY:
                 in.beginArray();
                 JSONArray values = new JSONArray();
-                while (in.hasNext()) values.put(read(in, field, depth + 1));
+                while (in.hasNext()) values.put(read(in, field, depth + 1, compact));
                 in.endArray();
                 return values;
             case STRING: return in.nextString();

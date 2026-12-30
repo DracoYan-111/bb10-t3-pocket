@@ -361,7 +361,54 @@ public final class Checks {
         assert renders[0] == 6;
     }
 
+    private static void checkFrames() throws Exception {
+        String small = "{\"projection\":{\"thread\":{},\"messages\":[],\"nodes\":[1]},\"sequence\":4294967296}";
+        JSONObject event = (JSONObject) FrameReader.parse(small);
+        assert event.getLong("sequence") == 4294967296L;
+        assert event.getJSONObject("projection").has("nodes");
+        String large = small.replace("[1]", "[\"" + new String(new char[33000]).replace('\0', 'a') + "\"]");
+        JSONObject snapshot = (JSONObject) FrameReader.parse(large);
+        assert !snapshot.getJSONObject("projection").has("nodes");
+        assert snapshot.getJSONObject("projection").getJSONArray("messages").length() == 0;
+        JSONObject bounded = FrameReader.parseBounded(new java.io.StringReader(small), small.length());
+        assert !bounded.getJSONObject("projection").has("nodes");
+        try {
+            FrameReader.parseBounded(new java.io.StringReader(small), small.length() - 1);
+            throw new AssertionError("oversized snapshot accepted");
+        } catch (java.io.IOException expected) { }
+        String deep = "true";
+        for (int i = 0; i < 81; i++) deep = "[" + deep + "]";
+        try {
+            FrameReader.parse(deep);
+            throw new AssertionError("deep frame accepted");
+        } catch (JSONException expected) { }
+        try {
+            FrameReader.parseObject(new java.io.StringReader("{\"extra\":" + deep + "}"), false);
+            throw new AssertionError("deep handshake accepted");
+        } catch (JSONException expected) { }
+        assert ((JSONArray) FrameReader.parse("[{\"values\":[true,null,\"[{}]\"]}]"))
+                .getJSONObject(0).getJSONArray("values").isNull(1);
+    }
+
+    private static void checkModelSelection() throws Exception {
+        Inbox state = new Inbox();
+        JSONObject old = obj("model", "old"), latest = obj("model", "latest");
+        JSONArray rows = new JSONArray()
+                .put(obj("id","1","projectId","p","updatedAt","01","modelSelection",old))
+                .put(obj("id","2","projectId","p","updatedAt","02","modelSelection",latest))
+                .put(obj("id","3","projectId","p","updatedAt","03"))
+                .put(obj("id","4","projectId","q","updatedAt","04","modelSelection",old));
+        state.shell(obj("kind","snapshot","snapshot",obj("projects",new JSONArray().put(obj("id","p")),
+                "threads",rows)));
+        assert state.model("p") == latest && state.model("") == latest;
+        assert state.model("q") == old && state.model("missing") == null;
+        state.shell(obj("kind","project.updated","project",obj("id","p","defaultModelSelection",old)));
+        assert state.model("p") == old;
+    }
+
     public static void main(String[] args) throws Exception {
+        checkFrames();
+        checkModelSelection();
         checkI18n();
         checkMarkdown();
         checkReading();

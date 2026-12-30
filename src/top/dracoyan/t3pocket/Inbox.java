@@ -209,11 +209,14 @@ final class Inbox {
         JSONObject p = project(projectId);
         if (p != null && p.optJSONObject("defaultModelSelection") != null)
             return p.optJSONObject("defaultModelSelection");
-        for (JSONObject row : rows(projectId)) {
-            JSONObject selection = row.optJSONObject("modelSelection");
-            if (selection != null) return selection;
+        // Keep the first match on ties, as the previous stable sort did.
+        JSONObject latest = null;
+        for (JSONObject row : threads.values()) {
+            if (!matches(row, projectId) || row.optJSONObject("modelSelection") == null) continue;
+            if (latest == null || str(row, "updatedAt").compareTo(str(latest, "updatedAt")) > 0)
+                latest = row;
         }
-        return null;
+        return latest == null ? null : latest.optJSONObject("modelSelection");
     }
 
     private void keep(Map<String, JSONObject> map, JSONObject row) {

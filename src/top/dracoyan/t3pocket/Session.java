@@ -3,7 +3,9 @@ package top.dracoyan.t3pocket;
 import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.Handler;
+import android.util.Log;
 import java.security.GeneralSecurityException;
+import java.util.Random;
 import okhttp3.Call;
 import org.json.*;
 
@@ -21,6 +23,7 @@ final class Session implements Connection.Listener {
 
     final Inbox inbox = new Inbox();
     private final Handler main = new Handler();
+    private final Random jitter = new Random();
     private final Screen screen;
     private final SharedPreferences prefs;
     private Connection connection;
@@ -52,6 +55,7 @@ final class Session implements Connection.Listener {
 
     void forget() {
         close();
+        retries = 0;
         prefs.edit().remove("token").remove("environment").apply();
         inbox.clear();
         status = "";
@@ -66,6 +70,7 @@ final class Session implements Connection.Listener {
 
     void reconnect() {
         if (connecting() || pending()) return;
+        retries = 0;
         restartConnection();
     }
 
@@ -88,7 +93,8 @@ final class Session implements Connection.Listener {
         }
     }
 
-    private final Runnable retry = () -> reconnect();
+    private final Runnable retry = this::restartConnection;
+    private final Runnable stable = () -> retries = 0;
     private final Runnable connectTimeout = () -> {
         if (connecting()) lost(t("连接超时", "Connection timed out"), true);
     };
@@ -131,6 +137,7 @@ final class Session implements Connection.Listener {
         clearDetail(false);
         clearOlderRequest();
         main.removeCallbacks(retry);
+        main.removeCallbacks(stable);
         main.removeCallbacks(connectTimeout);
         main.removeCallbacks(commandTimeout);
         if (connection != null) connection.close();
@@ -147,7 +154,10 @@ final class Session implements Connection.Listener {
         close();
         status = reason;
         if (foreground && canRetry && paired() && retries < 5) {
-            main.postDelayed(retry, 1500L << retries++);
+            // Spread reconnects after a relay outage, including repeated snapshot requests.
+            int delay = (1500 + jitter.nextInt(751)) << retries++;
+            Log.i("T3Pocket", "event=reconnect attempt=" + retries + " delay_ms=" + delay);
+            main.postDelayed(retry, delay);
             status = t("等待重连…", "Reconnecting...");
             screen.refresh();
         } else {
@@ -256,9 +266,14 @@ final class Session implements Connection.Listener {
         });
     }
 
-    @Override public void boundedFallback(Connection source, Call call) {
+    @Override public void boundedFallback(Connection source, Call call, int statusCode) {
         main.post(() -> {
             if (source != connection || call != boundedCall || !online) return;
+            // A late denial from a previous thread must not close the current one.
+            if (statusCode == 401 || statusCode == 403) {
+                lost(I18n.httpDenied(statusCode), false);
+                return;
+            }
             boundedCall = null;
             main.removeCallbacks(readTimeout);
             watchViaSocket(inbox.opened);
@@ -330,18 +345,16 @@ final class Session implements Connection.Listener {
                 if (id.isEmpty()) return;
                 if ("Exit".equals(str(packet, "_tag"))) {
                     exit(id, packet.getJSONObject("exit"));
-                } else if ("1".equals(id) || subscription.equals(id)) {
-                    JSONArray values = packet.getJSONArray("values");
-                    boolean changed = false;
-                    for (int i = 0; sender == connection && i < values.length(); ++i) {
-                        JSONObject data = values.getJSONObject(i);
-                        if ("1".equals(id)) {
-                            shellEvent(data);
-                            changed = true;
-                        } else if (subscription.equals(id)) changed |= detailEvent(data);
+                } else {
+                    boolean changed = consumeChunk(sender, id, packet);
+                    // Ack even discarded chunks, but never advance a stream across reconnects.
+                    if (sender != connection) return;
+                    if (!sender.send(obj("_tag", "Ack", "requestId", id))) {
+                        lost(t("连接已断开", "Disconnected"), true);
+                        return;
                     }
                     if (!changed) return;
-                } else return;
+                }
                 screen.refresh();
             } catch (JSONException e) {
                 lost(t("会话格式不兼容，请检查 T3 版本", "Incompatible thread format. Check T3 version"), false);
@@ -349,15 +362,32 @@ final class Session implements Connection.Listener {
         });
     }
 
+    private boolean consumeChunk(Connection sender, String id, JSONObject packet) throws JSONException {
+        boolean shell = "1".equals(id);
+        if (!shell && !subscription.equals(id)) return false;
+        JSONArray values = packet.getJSONArray("values");
+        boolean changed = false;
+        for (int i = 0; sender == connection && i < values.length(); ++i) {
+            if (shell) {
+                shellEvent(values.getJSONObject(i));
+                changed = true;
+            } else if (subscription.equals(id)) {
+                changed |= detailEvent(values.getJSONObject(i));
+            } else break;
+        }
+        return changed;
+    }
+
     private void shellEvent(JSONObject data) throws JSONException {
         if ("snapshot-required".equals(str(data, "kind"))) {
-            restartConnection();
+            lost(t("需要重新同步", "Resynchronization required"), true);
             return;
         }
         inbox.shell(data);
         if (!online && "snapshot".equals(str(data, "kind"))) {
             online = true;
-            retries = 0;
+            // A snapshot followed immediately by a disconnect is still a failed attempt.
+            main.postDelayed(stable, 30000);
             status = t("已连接", "Connected");
             main.removeCallbacks(connectTimeout);
             if (!inbox.opened.isEmpty()) watch(inbox.opened);

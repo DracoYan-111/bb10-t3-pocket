@@ -1,6 +1,7 @@
 package top.dracoyan.t3pocket;
 
 import java.io.IOException;
+import android.util.Log;
 import java.security.GeneralSecurityException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -20,7 +21,7 @@ final class Connection extends WebSocketListener {
         void frame(Connection sender, JSONObject frame);
         void disconnected(Connection sender, String message, boolean canRetry);
         void boundedLoaded(Connection sender, Call call, JSONObject data);
-        void boundedFallback(Connection sender, Call call);
+        void boundedFallback(Connection sender, Call call, int status);
     }
 
     private final Listener listener;
@@ -129,7 +130,8 @@ final class Connection extends WebSocketListener {
                 throw new IOException();
             }
             if (response.body().source().request(256 * 1024)) throw new JSONException("Response too large");
-            return new JSONObject(response.body().string());
+            // Pairing and ticket responses need the same nesting guard as socket frames.
+            return FrameReader.parseObject(response.body().charStream(), false);
         } finally {
             response.close();
         }
@@ -142,7 +144,8 @@ final class Connection extends WebSocketListener {
 
     Call fetchBounded(String threadId) {
         String token = authToken;
-        if (closed.get() || token.isEmpty() || threadId == null || threadId.isEmpty()) return null;
+        if (closed.get() || token.isEmpty() || threadId == null || threadId.isEmpty()
+                || ".".equals(threadId) || "..".equals(threadId)) return null;
         HttpUrl base = HttpUrl.parse(origin);
         if (base == null) return null;
         HttpUrl url = base.newBuilder()
@@ -164,24 +167,20 @@ final class Connection extends WebSocketListener {
         Call call = client.newCall(request);
         call.enqueue(new Callback() {
             @Override public void onFailure(Call c, IOException e) {
-                if (!closed.get() && !c.isCanceled()) listener.boundedFallback(Connection.this, c);
+                fallback(c, 0, "transport");
             }
             @Override public void onResponse(Call c, Response response) {
                 try {
                     if (closed.get() || c.isCanceled()) return;
                     int status = response.code();
-                    if (status == 401 || status == 403) {
-                        fail(I18n.httpDenied(status), false);
-                        return;
-                    }
                     if (!response.isSuccessful() || response.body() == null) {
-                        listener.boundedFallback(Connection.this, c);
+                        fallback(c, status, "http");
                         return;
                     }
                     JSONObject data = FrameReader.parseBounded(response.body().charStream(), 8 * 1024 * 1024);
                     if (!closed.get() && !c.isCanceled()) listener.boundedLoaded(Connection.this, c, data);
                 } catch (IOException | JSONException | IllegalStateException e) {
-                    if (!closed.get() && !c.isCanceled()) listener.boundedFallback(Connection.this, c);
+                    fallback(c, response.code(), "body");
                 } finally {
                     response.close();
                 }
@@ -190,11 +189,20 @@ final class Connection extends WebSocketListener {
         return call;
     }
 
+    private void fallback(Call call, int status, String stage) {
+        if (closed.get() || call.isCanceled()) return;
+        // Never log request URLs, headers, response bodies or exception messages.
+        Log.w("T3Pocket", "event=bounded_failed stage=" + stage + " status=" + status);
+        listener.boundedFallback(this, call, status);
+    }
+
     void cancelCall(final Call call) {
         if (call == null || closed.get()) return;
         try {
             client.dispatcher().executorService().execute(() -> call.cancel());
-        } catch (java.util.concurrent.RejectedExecutionException ignored) { }
+        } catch (java.util.concurrent.RejectedExecutionException ignored) {
+            // shutdown() has already cancelled the dispatcher's calls.
+        }
     }
 
     @Override public void onOpen(WebSocket ws, Response response) {
@@ -231,10 +239,7 @@ final class Connection extends WebSocketListener {
         String tag = str(frame, "_tag");
         if ("Ping".equals(tag)) send(obj("_tag", "Pong"));
         else if ("Defect".equals(tag)) fail(t("T3 服务返回异常", "T3 server returned an error"), false);
-        else if ("Chunk".equals(tag) || "Exit".equals(tag)) {
-            listener.frame(this, frame);
-            if ("Chunk".equals(tag)) send(obj("_tag", "Ack", "requestId", str(frame, "requestId")));
-        }
+        else if ("Chunk".equals(tag) || "Exit".equals(tag)) listener.frame(this, frame);
     }
 
     @Override public void onClosing(WebSocket ws, int code, String reason) {

@@ -23,7 +23,7 @@ final class ThreadRows extends BaseAdapter {
     private final Ui ui;
     private final Feed feed;
     private final Inbox inbox;
-    boolean highlight, loading;
+    boolean loading;
 
     ThreadRows(Context context, Ui ui, Inbox inbox, Feed feed) {
         this.context = context;
@@ -55,6 +55,14 @@ final class ThreadRows extends BaseAdapter {
     }
 
     Header newHeader() { return new Header(); }
+
+    void refreshSelection(ListView list, int position) {
+        View child = list.getChildAt(position - list.getFirstVisiblePosition());
+        if (child == null) return;
+        boolean selected = feed.highlight && feed.cursor == position;
+        if (child instanceof ThreadLine) ((ThreadLine) child).select(selected);
+        else child.setBackgroundColor(selected ? SELECTED : PAPER);
+    }
 
     final class Header extends LinearLayout {
         final TextView label, count;
@@ -114,6 +122,7 @@ final class ThreadRows extends BaseAdapter {
         final View divider;
         final GradientDrawable tint = new GradientDrawable();
         final Drawable check, running;
+        boolean complete;
 
         ThreadLine(Kind kind) {
             super(context);
@@ -158,6 +167,12 @@ final class ThreadRows extends BaseAdapter {
             return icon;
         }
 
+        void select(boolean selected) {
+            setBackgroundColor(selected ? SELECTED : PAPER);
+            title.setTextColor(complete || selected ? TEXT : MUTED);
+            title.setTypeface(complete || selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        }
+
         void bind(JSONObject t, boolean selected, boolean separated) {
             String project = str(t, "projectId");
             String name = str(inbox.project(project), "title");
@@ -167,12 +182,12 @@ final class ThreadRows extends BaseAdapter {
             chip.setTextColor(INKS[palette]);
             chip.setText(shortName(name));
             chip.setContentDescription(name);
-            setBackgroundColor(selected ? SELECTED : PAPER);
             String status = str(t, "status");
-            boolean complete = kind == Kind.REGULAR && "completed".equals(status);
+            complete = kind == Kind.REGULAR && "completed".equals(status);
+            select(selected);
             boolean working = kind == Kind.WORK;
             boolean waiting = working && ("waiting".equals(status) || !t.isNull("pendingRuntimeRequest"));
-            String text = elapsed(t);
+            String text;
             int color = MUTED;
             Drawable icon = null;
             if (complete) {
@@ -180,6 +195,7 @@ final class ThreadRows extends BaseAdapter {
                 color = GREEN;
                 icon = check;
             } else if (working) {
+                text = elapsed(t);
                 text = (waiting ? t("待电脑处理", "Needs PC") : t("工作中", "Working"))
                         + (text.isEmpty() ? "" : " " + text);
                 color = waiting ? 0xffa4610e : BLUE;
@@ -188,10 +204,8 @@ final class ThreadRows extends BaseAdapter {
                     || "interrupted".equals(status))) {
                 text = Inbox.state(t);
                 if ("failed".equals(status)) color = 0xffba3154;
-            }
+            } else text = elapsed(t);
             title.setText(str(t, "title"));
-            title.setTextColor(complete || selected ? TEXT : MUTED);
-            title.setTypeface(complete || selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
             meta.setText(text);
             meta.setTextColor(color);
             meta.setTypeface(complete || working ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
@@ -202,7 +216,7 @@ final class ThreadRows extends BaseAdapter {
 
     @Override public View getView(int i, View old, ViewGroup parent) {
         Feed.Row row = getItem(i);
-        boolean selected = highlight && feed.cursor == i;
+        boolean selected = feed.highlight && feed.cursor == i;
         int h = height(row.kind);
         View view;
         switch (row.kind) {

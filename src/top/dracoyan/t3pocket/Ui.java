@@ -14,6 +14,7 @@ import static top.dracoyan.t3pocket.I18n.t;
 import static top.dracoyan.t3pocket.Wire.str;
 
 final class Ui {
+    private static final int TRANSCRIPT_CHARS = 32000, MESSAGE_CHARS = 10000;
     static final int BG = 0xff111516, BAR = 0xff1b2123, LINE = 0xff313a3c, FG = 0xfff0f4f3,
             SUB = 0xffb3c1c4, TEAL = 0xff68e2bc, HILITE = 0xff213d37, AMBER = 0xffffc275,
             ERROR = 0xffff9690, INK = 0xff112a24;
@@ -146,30 +147,30 @@ final class Ui {
         }
     }
 
+    void clearTranscript() { messageCache.clear(); }
+
     CharSequence transcript(Inbox state) {
         messageCache.setScope(state.opened + ":" + I18n.isChinese());
         SpannableStringBuilder b = new SpannableStringBuilder();
-        ArrayList<JSONObject> visible = new ArrayList<>();
-        int remaining = 32000;
-        for (JSONObject m : state.timeline()) visible.add(m);
+        ArrayList<JSONObject> visible = new ArrayList<>(state.timeline());
+        int remaining = TRANSCRIPT_CHARS;
         int i = visible.size();
-        while (i > 0 && remaining > 0) remaining -= Math.min(10000, str(visible.get(--i), "text").length());
+        while (i > 0 && remaining > 0) remaining -= Math.min(MESSAGE_CHARS, str(visible.get(--i), "text").length());
         if (i > 0 || state.trimmed) line(b, t("仅显示最近的部分消息\n\n", "Showing recent messages only\n\n"), SUB, false);
         HashSet<String> activeIds = new HashSet<>();
+        final float density = context.getResources().getDisplayMetrics().density;
         for (; i < visible.size(); ++i) {
             final JSONObject m = visible.get(i);
             final String id = str(m, "id"), role = str(m, "role");
             String text = str(m, "text");
             final boolean mine = "user".equals(role);
             final boolean streaming = m.optBoolean("streaming");
-            if (text.isEmpty()) text = m.optJSONArray("attachments") != null && m.optJSONArray("attachments").length() > 0
-                    ? t("〔附件〕", "[Attachment]") : "…";
-            if (text.length() > 10000) text = t("〔内容过长，显示末尾〕\n", "[Message truncated, showing end]\n")
-                    + text.substring(text.length() - 10000);
+            if (text.isEmpty()) text = Inbox.hasAttachments(m) ? t("〔附件〕", "[Attachment]") : "…";
+            if (text.length() > MESSAGE_CHARS) text = t("〔内容过长，显示末尾〕\n", "[Message truncated, showing end]\n")
+                    + text.substring(text.length() - MESSAGE_CHARS);
             if (!id.isEmpty()) activeIds.add(id);
             if (b.length() > 0 && b.charAt(b.length() - 1) != '\n') b.append("\n\n");
-            final float density = context.getResources().getDisplayMetrics().density;
-            SpannableStringBuilder block = messageCache.getOrRender(id, text, streaming, (body, isStreaming) -> {
+            SpannableStringBuilder block = messageCache.getOrRender(id, role, text, streaming, (body, isStreaming) -> {
                 SpannableStringBuilder part = new SpannableStringBuilder();
                 String name = mine ? t("我", "You") : "assistant".equals(role) ? t("助手", "Assistant") : t("系统", "System");
                 line(part, name + (isStreaming ? t("  ·  回复中", "  ·  Replying") : "") + "\n", mine ? SUB : TEAL, true);

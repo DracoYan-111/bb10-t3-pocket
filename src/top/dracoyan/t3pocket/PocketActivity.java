@@ -18,6 +18,7 @@ import static top.dracoyan.t3pocket.Feed.Kind;
 import static top.dracoyan.t3pocket.Wire.str;
 
 public final class PocketActivity extends Activity implements Session.Screen {
+    private static final int REFRESH_DELAY_MS = 100;
     private final Handler main = new Handler();
     private final Map<String,String> drafts = new HashMap<>();
     private SharedPreferences prefs;
@@ -59,10 +60,12 @@ public final class PocketActivity extends Activity implements Session.Screen {
     @Override protected void onStart() {
         super.onStart();
         session.foreground(true);
+        if (pairing) render();
     }
 
     @Override protected void onStop() {
         session.foreground(false);
+        cancelDraw();
         super.onStop();
     }
 
@@ -77,6 +80,12 @@ public final class PocketActivity extends Activity implements Session.Screen {
     }
 
     private void basePage(int background, int toolbar) {
+        cancelDraw();
+        if (messages != null) ui.clearTranscript();
+        messages = empty = connectButton = null;
+        send = stop = null;
+        host = code = null;
+        rows = null;
         pairing = false;
         list = null;
         footer = null;
@@ -211,9 +220,7 @@ public final class PocketActivity extends Activity implements Session.Screen {
         list.setCacheColorHint(ThreadRows.PAPER);
         list.setSelector(new ColorDrawable(0));
         boolean returning = !feed.entries.isEmpty();
-        boolean highlight = rows != null && rows.highlight;
         rows = new ThreadRows(this, ui, inbox, feed);
-        rows.highlight = returning && highlight;
         footer = rows.newHeader();
         footer.setOnClickListener(v -> tapRow(feed.doneIndex));
         list.setOnItemClickListener((parent, view, position, id) -> tapRow(position));
@@ -221,8 +228,7 @@ public final class PocketActivity extends Activity implements Session.Screen {
             public void onScrollStateChanged(AbsListView v, int state) {
                 if (list != v || state != SCROLL_STATE_IDLE || rows.getCount() == 0) return;
                 if (feed.cursor < v.getFirstVisiblePosition() || feed.cursor > v.getLastVisiblePosition()) {
-                    feed.move(v.getFirstVisiblePosition());
-                    updateSelection(false);
+                    selectRow(v.getFirstVisiblePosition(), false);
                 }
             }
             public void onScroll(AbsListView v, int start, int visible, int total) {}
@@ -243,16 +249,20 @@ public final class PocketActivity extends Activity implements Session.Screen {
     }
 
     private void tapRow(int position) {
-        if (position >= feed.entries.size() || !feed.entries.get(position).selectable()) return;
-        feed.cursor = position;
-        rows.highlight = false;
+        if (position < 0 || position >= feed.entries.size() || !feed.entries.get(position).selectable()) return;
+        selectRow(position, false);
         choose();
     }
 
-    private void updateSelection(boolean highlight) {
-        rows.highlight = highlight;
-        footer.bind(false, highlight && feed.cursor == feed.doneIndex);
-        rows.notifyDataSetChanged();
+    private void selectRow(int position, boolean highlight) {
+        int previous = feed.cursor;
+        feed.move(position);
+        feed.highlight = highlight;
+        // Recycled rows read the current selection in getView.
+        rows.refreshSelection(list, previous);
+        if (previous != feed.cursor) rows.refreshSelection(list, feed.cursor);
+        if (previous == feed.doneIndex || feed.cursor == feed.doneIndex)
+            footer.bind(false, highlight && feed.cursor == feed.doneIndex);
     }
 
     private void toggle(Kind group) {
@@ -301,10 +311,11 @@ public final class PocketActivity extends Activity implements Session.Screen {
         String[] labels = new String[projects.size() + offset];
         if (!creating) labels[0] = t("所有项目", "All projects");
         int checked = creating ? -1 : 0;
+        Map<String, Integer> counts = inbox.projectCounts();
         for (int i = 0; i < projects.size(); ++i) {
             JSONObject p = projects.get(i);
             String id = str(p, "id");
-            labels[i + offset] = str(p, "title") + "  ·  " + (inbox.rows(id).size() + inbox.remaining(id));
+            labels[i + offset] = str(p, "title") + "  ·  " + counts.get(id);
             if (id.equals(project)) checked = i + offset;
         }
         new AlertDialog.Builder(this, AlertDialog.THEME_HOLO_LIGHT)
@@ -360,15 +371,12 @@ public final class PocketActivity extends Activity implements Session.Screen {
         if (session.online) session.status = t("已连接", "Connected");
         if (pairing) {
             pairPage(empty != null ? empty.getText().toString() : "");
+            render();
         } else if (list != null) {
             rememberPosition();
             showList();
         } else if (scroll != null) {
-            if (composer != null) {
-                String text = composer.getText().toString();
-                if (text.isEmpty()) drafts.remove(draftKey());
-                else drafts.put(draftKey(), text);
-            }
+            saveDraft();
             conversation(composingNew);
         }
     }
@@ -422,6 +430,12 @@ public final class PocketActivity extends Activity implements Session.Screen {
     }
 
     private String draftKey() { return composingNew ? "new:" + newProject : "chat:" + inbox.opened; }
+
+    private void saveDraft() {
+        String text = composer.getText().toString();
+        if (text.isEmpty()) drafts.remove(draftKey());
+        else drafts.put(draftKey(), text);
+    }
 
     private void conversation(boolean fresh) {
         composingNew = fresh;
@@ -487,6 +501,8 @@ public final class PocketActivity extends Activity implements Session.Screen {
         if (text.isEmpty()) return;
         sendingText = true;
         session.submit(composingNew ? Wire.launch(newProject, newModel, text) : Wire.message(inbox.opened, text), composingNew);
+        // Don't accept new keystrokes between submission and the delayed repaint.
+        composer.setEnabled(!session.pending());
     }
 
     private void stopRun() {
@@ -549,8 +565,13 @@ public final class PocketActivity extends Activity implements Session.Screen {
     @Override public void refresh() {
         if (!repaintQueued) {
             repaintQueued = true;
-            main.postDelayed(draw, 100);
+            main.postDelayed(draw, REFRESH_DELAY_MS);
         }
+    }
+
+    private void cancelDraw() {
+        if (repaintQueued) main.removeCallbacks(draw);
+        repaintQueued = false;
     }
 
     private void render() {
@@ -566,29 +587,35 @@ public final class PocketActivity extends Activity implements Session.Screen {
             connectButton.setEnabled(!wait);
             return;
         }
-        if (list != null) {
-            boolean small = getResources().getConfiguration().screenWidthDp < 320;
-            status.setText(session.online ? (small ? "T3" : "T3 Pocket") : session.status);
-            status.setTextColor(session.online ? ThreadRows.TEXT : 0xffa4610e);
-            heading.setText(project.isEmpty() ? t("所有项目", "All projects") : str(inbox.project(project), "title"));
-            boolean fresh = feed.entries.isEmpty() || (!feed.doneOpen && feed.doneIndex == 0 && !rows.highlight);
-            String key = fresh ? "" : feed.current().key();
-            int previous = feed.cursor;
-            int visibleHistory = feed.entries.size() - feed.doneIndex - 1;
-            feed.rebuild(inbox, project, key);
-            Inbox.Older older = inbox.older(project);
-            if (feed.doneOpen && older != null && !older.requested) session.loadOlder(project);
-            rows.loading = session.loadingOlder();
-            if ("MORE".equals(key) && previous < feed.entries.size() &&
-                    feed.entries.get(previous).kind == Kind.DONE) feed.cursor = previous;
-            footer.setVisibility(feed.doneOpen ? View.GONE : View.VISIBLE);
-            updateSelection(rows.highlight);
-            if (feed.doneOpen && feed.current().kind == Kind.DONE_HEADER && visibleHistory > 0
-                    && visibleHistory <= 2 && feed.entries.size() - feed.doneIndex - 1 > 2)
-                positionGroup(Kind.DONE_HEADER);
-            empty.setText(session.online ? t("暂无进行中的会话", "No active threads") : session.status);
-            return;
-        }
+        if (list != null) renderList();
+        else renderConversation();
+    }
+
+    private void renderList() {
+        boolean small = getResources().getConfiguration().screenWidthDp < 320;
+        status.setText(session.online ? (small ? "T3" : "T3 Pocket") : session.status);
+        status.setTextColor(session.online ? ThreadRows.TEXT : 0xffa4610e);
+        heading.setText(project.isEmpty() ? t("所有项目", "All projects") : str(inbox.project(project), "title"));
+        boolean fresh = feed.entries.isEmpty() || (!feed.doneOpen && feed.doneIndex == 0 && !feed.highlight);
+        String key = fresh ? "" : feed.current().key();
+        int previous = feed.cursor;
+        int visibleHistory = feed.entries.size() - feed.doneIndex - 1;
+        feed.rebuild(inbox, project, key);
+        Inbox.Older older = inbox.older(project);
+        if (feed.doneOpen && older != null && !older.requested) session.loadOlder(project);
+        rows.loading = session.loadingOlder();
+        if ("MORE".equals(key) && previous < feed.entries.size() &&
+                feed.entries.get(previous).kind == Kind.DONE) feed.cursor = previous;
+        footer.setVisibility(feed.doneOpen ? View.GONE : View.VISIBLE);
+        footer.bind(false, feed.highlight && feed.cursor == feed.doneIndex);
+        rows.notifyDataSetChanged();
+        if (feed.doneOpen && feed.current().kind == Kind.DONE_HEADER && visibleHistory > 0
+                && visibleHistory <= 2 && feed.entries.size() - feed.doneIndex - 1 > 2)
+            positionGroup(Kind.DONE_HEADER);
+        empty.setText(session.online ? t("暂无进行中的会话", "No active threads") : session.status);
+    }
+
+    private void renderConversation() {
         JSONObject thread = inbox.thread(inbox.opened);
         String badge = composingNew ? t("需审批", "Approval")
                 : session.refreshingThread() ? t("刷新中…", "Refreshing...")
@@ -633,8 +660,7 @@ public final class PocketActivity extends Activity implements Session.Screen {
     }
 
     private void moveTo(int index) {
-        feed.move(index);
-        updateSelection(true);
+        selectRow(index, true);
         int target = feed.cursor;
         if (target >= rows.getCount()) return;
         int first = list.getFirstVisiblePosition();
@@ -651,9 +677,7 @@ public final class PocketActivity extends Activity implements Session.Screen {
         if (session.pending()) { alert(t("正在等待电脑确认", "Waiting for computer confirmation")); return; }
         if (scroll != null) {
             if (composer.isFocused()) { readMode(); return; }
-            String text = composer.getText().toString();
-            if (text.isEmpty()) drafts.remove(draftKey());
-            else drafts.put(draftKey(), text);
+            saveDraft();
             session.watch("");
             showList();
         } else if (feed.doneOpen) {

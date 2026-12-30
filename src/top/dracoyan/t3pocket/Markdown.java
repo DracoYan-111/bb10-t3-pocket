@@ -49,10 +49,11 @@ final class Markdown {
         }
 
         private static final class Entry<T> {
-            final String text;
+            final String role, text;
             final boolean streaming;
             final T rendered;
-            Entry(String text, boolean streaming, T rendered) {
+            Entry(String role, String text, boolean streaming, T rendered) {
+                this.role = role;
                 this.text = text;
                 this.streaming = streaming;
                 this.rendered = rendered;
@@ -69,13 +70,14 @@ final class Markdown {
             }
         }
 
-        T getOrRender(String id, String text, boolean streaming, Renderer<T> renderer) {
+        T getOrRender(String id, String role, String text, boolean streaming, Renderer<T> renderer) {
             Entry<T> cached = entries.get(id);
-            if (cached != null && cached.streaming == streaming && cached.text.equals(text)) {
+            if (cached != null && cached.streaming == streaming
+                    && cached.role.equals(role) && cached.text.equals(text)) {
                 return cached.rendered;
             }
             T rendered = renderer.render(text, streaming);
-            if (id != null && !id.isEmpty()) entries.put(id, new Entry<>(text, streaming, rendered));
+            if (id != null && !id.isEmpty()) entries.put(id, new Entry<>(role, text, streaming, rendered));
             return rendered;
         }
 

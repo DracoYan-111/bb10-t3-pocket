@@ -9,7 +9,7 @@ import org.json.*;
 import static top.dracoyan.t3pocket.Wire.obj;
 
 public final class SessionChecks implements Session.Screen {
-    private int alerts, accepted, unavailable;
+    private int alerts, accepted, unavailable, refreshes;
     private final Session session;
 
     private SessionChecks() {
@@ -25,7 +25,7 @@ public final class SessionChecks implements Session.Screen {
         session.foreground(true);
     }
 
-    public void refresh() {}
+    public void refresh() { refreshes++; }
     public void alert(String message) { alerts++; }
     public void accepted(String thread) { accepted++; }
     public void unavailable(String reason) { unavailable++; }
@@ -93,6 +93,34 @@ public final class SessionChecks implements Session.Screen {
         assert stream.equals(c.sent.get(before).getString("requestId"));
         assert "b".equals(session.inbox.opened) && session.refreshingThread();
         assert session.inbox.readError.isEmpty() && session.online;
+        session.foreground(false);
+    }
+
+    private static JSONObject messageUpdate(String role, String text) {
+        JSONObject payload = obj("threadId", "a", "id", "m", "role", role, "text", text);
+        return obj("kind", "event", "event", obj("type", "message.updated", "payload", payload));
+    }
+
+    private void duplicateUpdates() {
+        Connection c = snapshot();
+        session.watch("a");
+        session.boundedLoaded(c, c.lastCall, obj("snapshotSequence", 10, "eventLogId", "log",
+                "projection", obj("thread", obj("id", "a"), "messages", new JSONArray())));
+        Handler.advance(0);
+        String stream = c.sent.get(c.sent.size() - 1).getString("id");
+        chunk(stream, obj("kind", "synchronized"));
+        chunk(stream, messageUpdate("assistant", "hello"));
+        int before = refreshes;
+        int sent = c.sent.size();
+        chunk(stream, messageUpdate("assistant", "hello"));
+        assert refreshes == before : "duplicate triggered a repaint";
+        assert c.sent.size() == sent + 1;
+        JSONObject ack = c.sent.get(sent);
+        assert "Ack".equals(ack.getString("_tag")) && stream.equals(ack.getString("requestId"));
+        chunk(stream, messageUpdate("assistant", "hello world"));
+        assert refreshes == before + 1;
+        chunk(stream, messageUpdate("user", "hello world"));
+        assert refreshes == before + 2 && session.inbox.timeline().size() == 1;
         session.foreground(false);
     }
 
@@ -201,6 +229,7 @@ public final class SessionChecks implements Session.Screen {
         new SessionChecks().staleResponse(401);
         new SessionChecks().staleResponse(403);
         new SessionChecks().chunkFlowControl();
+        new SessionChecks().duplicateUpdates();
         new SessionChecks().readTimeout();
         new SessionChecks().commandTimeout();
         new SessionChecks().retryLimit();

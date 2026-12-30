@@ -21,7 +21,7 @@ final class Feed {
     }
 
     final List<Row> entries = new ArrayList<>();
-    boolean workOpen = true, doneOpen;
+    boolean workOpen = true, doneOpen, highlight;
     int working, done, cursor, doneIndex;
 
     Row current() { return entries.get(cursor); }
@@ -29,13 +29,17 @@ final class Feed {
     void rebuild(Inbox inbox, String project, String key) {
         entries.clear();
         List<JSONObject> work = new ArrayList<>(), history = new ArrayList<>();
-        for (JSONObject t : inbox.rows(project)) {
-            if (Inbox.settled(t)) history.add(t);
+        // Avoid sorting paginated history while its group is collapsed.
+        List<JSONObject> visible = new ArrayList<>();
+        int hidden = inbox.collectRows(project, doneOpen ? null : Boolean.FALSE, visible);
+        for (JSONObject t : visible) {
+            if (doneOpen && Inbox.settled(t)) history.add(t);
             else if (Inbox.busy(t)) work.add(t);
             else entries.add(new Row(Kind.REGULAR, t));
         }
         working = work.size();
-        done = history.size() + inbox.remaining(project);
+        int remaining = inbox.remaining(project);
+        done = hidden + history.size() + remaining;
         if (working > 0) {
             if (!doneOpen) entries.add(new Row(Kind.SPACE));
             entries.add(new Row(Kind.WORK_HEADER));
@@ -45,7 +49,7 @@ final class Feed {
         entries.add(new Row(Kind.DONE_HEADER));
         if (doneOpen) {
             for (JSONObject t : history) entries.add(new Row(Kind.DONE, t));
-            if (inbox.remaining(project) > 0) entries.add(new Row(Kind.MORE));
+            if (remaining > 0) entries.add(new Row(Kind.MORE));
             else if (done == 0) entries.add(new Row(Kind.EMPTY));
         }
         for (int i = 0; i < entries.size(); i++) {

@@ -184,6 +184,17 @@ final class Inbox {
 
     List<JSONObject> projects() { return new ArrayList<>(projects.values()); }
 
+    Map<String, Integer> projectCounts() {
+        Map<String, Integer> counts = new HashMap<>();
+        for (String id : projects.keySet()) counts.put(id, remaining(id));
+        for (JSONObject row : threads.values()) {
+            String owner = str(row, "projectId");
+            Integer count = counts.get(owner);
+            if (count != null) counts.put(owner, count + 1);
+        }
+        return counts;
+    }
+
     private boolean matches(JSONObject row, String projectId) {
         String owner = str(row, "projectId");
         return projectId.isEmpty() ? projects.containsKey(owner) : projectId.equals(owner);
@@ -193,16 +204,24 @@ final class Inbox {
 
     List<JSONObject> rows(String projectId, Boolean showSettled) {
         List<JSONObject> result = new ArrayList<>();
+        collectRows(projectId, showSettled, result);
+        return result;
+    }
+
+    // Return the hidden count in the same pass as the visible rows.
+    int collectRows(String projectId, Boolean showSettled, List<JSONObject> result) {
+        int hidden = 0;
         for (JSONObject t : threads.values()) {
-            if (matches(t, projectId) &&
-                    (showSettled == null || settled(t) == showSettled)) result.add(t);
+            if (!matches(t, projectId)) continue;
+            if (showSettled == null || settled(t) == showSettled) result.add(t);
+            else hidden++;
         }
         Collections.sort(result, new Comparator<JSONObject>() {
             @Override public int compare(JSONObject a, JSONObject b) {
                 return str(b, "updatedAt").compareTo(str(a, "updatedAt"));
             }
         });
-        return result;
+        return hidden;
     }
 
     JSONObject model(String projectId) {
@@ -263,15 +282,26 @@ final class Inbox {
 
     void addLaunched(JSONObject thread) { keep(threads, thread); }
 
-    private void update(JSONObject m) {
+    private boolean update(JSONObject m) {
         String id = str(m, "id");
-        if (id.isEmpty() || !opened.equals(str(m, "threadId"))) return;
-        messages.put(id, m);
+        if (id.isEmpty() || opened.isEmpty() || !opened.equals(str(m, "threadId"))) return false;
+        // Keep fresh metadata without rebuilding the transcript for duplicate events.
+        JSONObject old = messages.put(id, m);
+        if (old != null && str(old, "text").equals(str(m, "text"))
+                && str(old, "role").equals(str(m, "role"))
+                && old.optBoolean("streaming") == m.optBoolean("streaming")
+                && hasAttachments(old) == hasAttachments(m)) return false;
         if (messages.size() > HISTORY) {
             messages.remove(messages.keySet().iterator().next());
             trimmed = true;
         }
         transcriptVersion++;
+        return true;
+    }
+
+    static boolean hasAttachments(JSONObject message) {
+        JSONArray attachments = message.optJSONArray("attachments");
+        return attachments != null && attachments.length() > 0;
     }
 
     boolean projection(JSONObject projection, boolean partial) throws JSONException {
@@ -304,8 +334,7 @@ final class Inbox {
         } else if ("event".equals(str(item, "kind"))) {
             JSONObject event = item.getJSONObject("event");
             if ("message.updated".equals(str(event, "type"))) {
-                update(event.getJSONObject("payload"));
-                return true;
+                return update(event.getJSONObject("payload"));
             }
         }
         return false;

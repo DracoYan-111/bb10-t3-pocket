@@ -63,6 +63,8 @@ public final class Checks {
         assert state.rows("p",true).size() == 1;
         assert state.settledCount("p") == PAGE_SIZE + 2;
         assert state.settledCount("q") == 1 && state.older("q") == null;
+        assert state.projectCounts().get("p") == PAGE_SIZE + 3;
+        assert state.projectCounts().get("q") == 1;
         assert !Inbox.settled(obj("settledAt",at,"unsettledAt",before));
 
         Inbox.Older page = state.older("p");
@@ -75,6 +77,7 @@ public final class Checks {
         state.shell(obj("kind","snapshot","resolvedRepositoryIdentityRoots",new JSONArray(),
                 "snapshot",obj("projects",projects,"threads",new JSONArray())));
         assert state.remaining("p") == 1 && state.settledCount("p") == PAGE_SIZE + 2;
+        assert state.projectCounts().get("p") == PAGE_SIZE + 3;
         JSONObject cursor = page.request().getJSONObject("before");
         assert cursor.getString("settledAt").equals(at);
         assert cursor.getString("threadId").equals("old"+(PAGE_SIZE-1));
@@ -158,6 +161,10 @@ public final class Checks {
         feed.rebuild(state, "", "thread:old0");
         assert feed.done == 33 && state.older("") == null;
         assert feed.current().thread == batch.get(0);
+        feed.doneOpen = false;
+        feed.rebuild(state, "", "DONE_HEADER");
+        assert feed.done == 33 && feed.entries.size() == 4;
+        feed.doneOpen = true;
         feed.rebuild(state, "q", "");
         assert feed.done == 17 && feed.working == 0 && feed.entries.size() == 19;
         feed.rebuild(state, "p", "");
@@ -217,6 +224,29 @@ public final class Checks {
         assert state.transcriptVersion == verAfterProj + 1;
         state.shell(obj("kind","thread.updated","thread",obj("id","b","projectId","p","lastError","rate limit")));
         assert state.transcriptVersion == verAfterProj + 1;
+    }
+
+    private static JSONObject messageEvent(JSONObject message) {
+        return obj("kind","event","event",obj("type","message.updated","payload",message));
+    }
+
+    private static void checkVisibleUpdates() throws Exception {
+        Inbox state = new Inbox();
+        state.open("a");
+        JSONObject first = obj("threadId","a","id","1","role","assistant","streaming",true);
+        assert state.detail(messageEvent(first));
+        int version = state.transcriptVersion;
+        JSONObject same = new JSONObject(first.toString()).put("updatedAt","later");
+        assert !state.detail(messageEvent(same));
+        assert state.timeline().iterator().next() == same;
+        assert !state.detail(messageEvent(obj("threadId","b","id","1")));
+        assert state.transcriptVersion == version;
+        JSONObject attachment = new JSONObject(same.toString()).put("attachments",new JSONArray().put("file"));
+        assert state.detail(messageEvent(attachment));
+        JSONObject done = new JSONObject(attachment.toString()).put("streaming",false);
+        assert state.detail(messageEvent(done));
+        assert state.detail(messageEvent(new JSONObject(done.toString()).put("role","user")));
+        assert state.transcriptVersion == version + 3;
     }
 
     private static void checkI18n() throws Exception {
@@ -340,25 +370,30 @@ public final class Checks {
             return (streaming ? "S:" : "F:") + text;
         };
         cache.setScope("t1:zh");
-        assert cache.getOrRender("m1", "hello", false, render).equals("F:hello");
-        assert cache.getOrRender("m2", "par", true, render).equals("S:par");
+        assert cache.getOrRender("m1", "user", "hello", false, render).equals("F:hello");
+        assert cache.getOrRender("m2", "assistant", "par", true, render).equals("S:par");
         assert renders[0] == 2;
         // Streaming update only re-renders m2, m1 is a cache hit.
-        assert cache.getOrRender("m1", "hello", false, render).equals("F:hello");
-        assert cache.getOrRender("m2", "part 2", true, render).equals("S:part 2");
+        assert cache.getOrRender("m1", "user", "hello", false, render).equals("F:hello");
+        assert cache.getOrRender("m2", "assistant", "part 2", true, render).equals("S:part 2");
         assert renders[0] == 3;
         // Streaming -> finalized re-renders m2 once, then hits cache.
-        assert cache.getOrRender("m2", "part 2", false, render).equals("F:part 2");
-        assert cache.getOrRender("m2", "part 2", false, render).equals("F:part 2");
+        assert cache.getOrRender("m2", "assistant", "part 2", false, render).equals("F:part 2");
+        assert cache.getOrRender("m2", "assistant", "part 2", false, render).equals("F:part 2");
         assert renders[0] == 4;
         // Scope change (language or thread switch) invalidates cache.
         cache.setScope("t1:en");
-        assert cache.getOrRender("m1", "hello", false, render).equals("F:hello");
+        assert cache.getOrRender("m1", "user", "hello", false, render).equals("F:hello");
         assert renders[0] == 5;
         // Retain evicts messages outside the visible window.
         cache.retain(new java.util.HashSet<>(java.util.Collections.singletonList("m2")));
-        assert cache.getOrRender("m1", "hello", false, render).equals("F:hello");
+        assert cache.getOrRender("m1", "user", "hello", false, render).equals("F:hello");
         assert renders[0] == 6;
+        cache.getOrRender("m1", "assistant", "hello", false, render);
+        assert renders[0] == 7 : "role change should refresh the heading";
+        cache.clear();
+        cache.getOrRender("m1", "assistant", "hello", false, render);
+        assert renders[0] == 8;
     }
 
     private static void checkFrames() throws Exception {
@@ -412,6 +447,7 @@ public final class Checks {
         checkI18n();
         checkMarkdown();
         checkReading();
+        checkVisibleUpdates();
         checkFeed();
         checkSettled();
         checkCloseThread();
